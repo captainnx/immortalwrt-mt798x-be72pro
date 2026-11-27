@@ -1,0 +1,4 @@
+config port2 'main'
+	option mode 'disabled'
+	# List the MAC addresses of clients allowed to trigger the LAN role in auto mode.
+	# list lan_mac '02:00:00:00:00:01'

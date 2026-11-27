@@ -1,0 +1,233 @@
+#!/bin/sh
+
+. /lib/functions.sh
+
+device=eth2.3
+probe=port2_probe
+wan=port2_wan
+role=isolated
+lan_filter=
+wan_zone=0
+lan_device='{"name":"eth2.3","link-ext":false}'
+state=/var/run/be72pro-port2.state
+
+log() {
+	logger -t be72pro-port2 -- "$*"
+}
+
+fail() {
+	log "$*"
+	exit 1
+}
+
+publish() {
+	printf '%s\n' "$1" > "$state"
+	log "port 2: $1"
+}
+
+add_lan_mac() {
+	local mac
+	mac=$(printf '%s' "$1" | tr 'A-F' 'a-f')
+	if ! printf '%s\n' "$mac" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; then
+		fail "invalid trusted LAN MAC: $1"
+	fi
+	lan_filter="${lan_filter:+$lan_filter or }ether src $mac"
+}
+
+check_interface() {
+	local attached autostart
+	config_get attached "$1" device
+	case " $attached " in
+		*" $device "*)
+			case "$1" in
+				"$probe"|"$wan")
+					config_get_bool autostart "$1" auto 1
+					[ "$autostart" = 0 ] || fail "$1 must have auto disabled"
+					;;
+				*) fail "$device is already assigned to interface $1" ;;
+			esac
+			;;
+	esac
+}
+
+check_bridge() {
+	local ports
+	config_get ports "$1" ports
+	case " $ports " in
+		*" $device "*) fail "$device is already configured as a bridge port" ;;
+	esac
+}
+
+check_zone() {
+	local name networks
+	config_get name "$1" name
+	config_get networks "$1" network
+	case " $networks " in
+		*" $probe "*) fail "$probe must be outside firewall zones" ;;
+	esac
+	case " $networks " in
+		*" $wan "*)
+			[ "$name" = wan ] || fail "$wan must be in the wan firewall zone"
+			wan_zone=1
+			;;
+	esac
+}
+
+isolated_vlan() {
+	local switch_state
+	switch_state=$(swconfig dev switch0 show) || return 1
+	[ "$(swconfig dev switch0 port 2 get pvid)" = 3 ] || return 1
+	# VLAN 3 must contain only the tagged CPU port and untagged port 2.
+	printf '%s\n' "$switch_state" | awk '
+		$1 == "enable_vlan:" { enabled = ($2 == 1) }
+		$1 == "VLAN" { vlan = $2 + 0 }
+		$1 == "ports:" && vlan == 3 {
+			isolated = (NF == 3 && (($2 == "0t" && $3 == "2") || ($2 == "2" && $3 == "0t")))
+		}
+		$1 == "ports:" && vlan != 3 {
+			for (i = 2; i <= NF; i++)
+				if ($i ~ /^2[^0-9]*$/) shared = 1
+		}
+		END { exit !(enabled && isolated && !shared) }
+	'
+}
+
+link_up() {
+	local link
+	link=$(swconfig dev switch0 port 2 get link) || return 1
+	case "$link" in *'link:up'*) return 0 ;; esac
+	return 1
+}
+
+interface_state() {
+	ubus call "network.interface.$1" "$2"
+}
+
+device_up() {
+	local flags
+	read -r flags 2>/dev/null < "/sys/class/net/$device/flags" || return 1
+	[ "$((flags & 1))" = 1 ]
+}
+
+release_role() {
+	case "$role" in
+		wan) interface_state "$wan" down ;;
+		lan) ubus call network.interface.lan remove_device "$lan_device" ;;
+	esac >/dev/null 2>&1 || return 1
+	role=isolated
+}
+
+cleanup() {
+	release_role || log 'could not release port 2 role'
+	[ "$mode" != auto ] || interface_state "$probe" down >/dev/null 2>&1
+	rm -f "$state"
+}
+
+activate() {
+	isolated_vlan && link_up || return 1
+	case "$1" in
+		wan) interface_state "$wan" up ;;
+		lan)
+			[ -n "$lan_bridge" ] && [ -d "/sys/class/net/$lan_bridge/bridge" ] &&
+				ubus call network.interface.lan add_device "$lan_device"
+			;;
+	esac >/dev/null 2>&1 || return 1
+	role=$1
+	publish "$role"
+}
+
+probe_wan() {
+	case "$wan_proto" in
+		dhcp)
+			# Detect a lease using DORA without applying addresses or routes.
+			timeout -k 1 7 udhcpc -i "$device" -f -q -n -t 2 -T 2 -s /bin/true
+			;;
+		pppoe)
+			set -- -I "$device" -a 2 -t 2 -U -Q
+			[ -z "$pppoe_service" ] || set -- "$@" -S "$pppoe_service"
+			[ -z "$pppoe_ac" ] || set -- "$@" -C "$pppoe_ac"
+			timeout -k 1 8 pppoe-discovery "$@"
+			;;
+	esac >/dev/null 2>&1
+}
+
+detect_role() {
+	if probe_wan; then
+		target=wan
+	elif [ -n "$lan_filter" ] &&
+		timeout -k 1 5 tcpdump -n -p -Q in -i "$device" -c 1 "$lan_filter" 			>/dev/null 2>&1; then
+		target=lan
+	else
+		target=isolated
+	fi
+}
+
+[ "$(cat /tmp/sysinfo/board_name)" = 'ruijie,rg-be72-pro-mod' ] || exit 0
+config_load be72pro_port2
+config_get mode main mode disabled
+case "$mode" in
+	disabled) exit 0 ;;
+	auto|wan|lan) ;;
+	*) fail "invalid mode: $mode" ;;
+esac
+config_list_foreach main lan_mac add_lan_mac
+
+config_load network
+config_get lan_bridge lan device
+config_foreach check_interface interface
+config_foreach check_bridge device
+if [ "$mode" != lan ]; then
+	config_get wan_proto "$wan" proto
+	config_get wan_type "$wan" device
+	config_get_bool wan_auto "$wan" auto 1
+	[ "$wan_type" = "$device" ] && [ "$wan_auto" = 0 ] ||
+		fail "$wan must use $device with auto disabled"
+	case "$mode:$wan_proto" in
+		auto:dhcp|auto:pppoe|wan:dhcp|wan:pppoe|wan:static) ;;
+		*) fail "unsupported WAN protocol for $mode: $wan_proto" ;;
+	esac
+	config_get pppoe_service "$wan" service
+	config_get pppoe_ac "$wan" ac
+	config_load firewall
+	config_foreach check_zone zone
+	[ "$wan_zone" = 1 ] || fail "$wan must be assigned to the wan firewall zone"
+fi
+
+if [ "$mode" = auto ]; then
+	[ "$(uci -q get network.$probe.device)" = "$device" ] &&
+		[ "$(uci -q get network.$probe.proto)" = none ] &&
+		[ "$(uci -q get network.$probe.auto)" = 0 ] ||
+		fail "$probe must use $device with proto none and auto disabled"
+fi
+
+isolated_vlan || fail 'port 2 must be isolated in VLAN 3 (switch0 ports 0t 2, PVID 3)'
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+publish isolated
+
+while :; do
+	if ! link_up; then
+		if [ "$role" != isolated ] && release_role; then
+			publish isolated
+		fi
+	elif [ "$role" = isolated ]; then
+		target=$mode
+		if [ "$mode" = auto ]; then
+			isolated_vlan || fail 'port 2 VLAN isolation lost'
+			interface_state "$probe" up >/dev/null 2>&1 || fail "could not start $probe"
+			for i in 1 2 3; do
+				device_up && break
+				sleep 1
+			done
+			device_up || fail "$device did not come up"
+			detect_role
+			interface_state "$probe" down >/dev/null 2>&1 || fail "could not stop $probe"
+		fi
+		if [ "$target" = isolated ]; then
+			sleep 5
+		else
+			activate "$target" || log "could not activate $target on port 2"
+		fi
+	fi
+	sleep 1
+done

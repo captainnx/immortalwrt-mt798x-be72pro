@@ -1,0 +1,145 @@
+--- a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/29_ports.js
++++ b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/29_ports.js
+@@ -10,6 +10,13 @@
+ const callGetBuiltinEthernetPorts = rpc.declare({
+ 	object: 'luci',
+ 	method: 'getBuiltinEthernetPorts',
++	expect: { result: [] }
++});
++
++const callGetSwconfigPortState = rpc.declare({
++	object: 'luci',
++	method: 'getSwconfigPortState',
++	params: [ 'switch' ],
+ 	expect: { result: [] }
+ });
+ 
+@@ -371,6 +378,30 @@
+ 	return E([], res);
+ }
+ 
++function renderSwitchPort(port, state) {
++	const label = 'switch0:' + port.num;
++	const link = state?.link;
++	const speed = link ? formatSpeed(true, state.speed, state.duplex ? 'full' : 'half') :
++		state ? _('no link') : _('Unavailable');
++	const stats = [];
++
++	if (state?.tx_bytes != null)
++		stats.push(E('span', { title: _('Transmitted bytes') }, '\u25b2\u202f%1024.1mB'.format(state.tx_bytes)));
++	if (state?.rx_bytes != null)
++		stats.push(E('span', { title: _('Received bytes') }, '\u25bc\u202f%1024.1mB'.format(state.rx_bytes)));
++
++	return E('div', { 'class': 'ifacebox', 'style': 'margin:.25em;width:100px' }, [
++		E('div', { 'class': 'ifacebox-head', 'style': 'font-weight:bold' }, label),
++		E('div', { 'class': 'ifacebox-body' }, [
++			E('img', { 'src': L.resource('icons/port_%s.svg').format(link ? 'up' : 'down') }),
++			E('br'),
++			speed
++		]),
++		E('div', { 'class': 'ifacebox-body', 'style': 'font-size:80%' },
++			stats.length ? stats.map(item => E('div', item)) : '—')
++	]);
++}
++
+ return baseclass.extend({
+ 	title: _('Port status'),
+ 
+@@ -412,24 +443,30 @@
+ 				});
+ 			});
+ 
+-			return Promise.all(psePromises).then((pseResults) => {
++			const switchPromise = board.model?.id === 'ruijie,rg-be72-pro-mod'
++				? L.resolveDefault(callGetSwconfigPortState('switch0'), [])
++				: Promise.resolve([]);
++
++			return Promise.all([ Promise.all(psePromises), switchPromise ]).then(([pseResults, switchState]) => {
+ 				const pseMap = {};
+ 				pseResults.forEach((r) => {
+ 					if (r.pse)
+ 						pseMap[r.name] = r.pse;
+ 				});
+-				data.push(pseMap);
++				data.push(pseMap, switchState);
+ 				return data;
+ 			});
+ 		});
+ 	},
+ 
+ 	render(data) {
+-		if (L.hasSystemFeature('swconfig'))
++		const board = JSON.parse(data[1]);
++		const isBE72Pro = board.model?.id === 'ruijie,rg-be72-pro-mod';
++
++		if (L.hasSystemFeature('swconfig') && !isBE72Pro)
+ 			return null;
+ 
+-		const board = JSON.parse(data[1]),
+-		      port_map = buildInterfaceMapping(data[2], data[3]),
++		const port_map = buildInterfaceMapping(data[2], data[3]),
+ 		      pseMap = data[5] || {};
+ 		let known_ports = [];
+ 
+@@ -460,6 +497,18 @@
+ 						});
+ 				}
+ 			}
++		}
++
++		let switchCards = [];
++		if (isBE72Pro) {
++			// Only the four MT753x ports and the standalone 2.5 GbE PHY have netdevs.
++			known_ports = known_ports.filter(port => /^(lan[1-4]|eth1)$/.test(port.device));
++
++			const switchPorts = board.switch?.switch0?.ports || [];
++			const switchState = new Map((data[6] || []).map(state => [state.port, state]));
++			switchCards = switchPorts
++				.filter(port => !port.device && (port.role === 'lan' || port.role === 'wan'))
++				.map(port => renderSwitchPort(port, switchState.get(port.num)));
+ 		}
+ 
+ 		known_ports.sort(function(a, b) {
+@@ -517,6 +566,6 @@
+ 					E('div', { 'class': 'cbi-tooltip-container', 'style': 'text-align:left;font-size:80%' }, statsContent)
+ 				])
+ 			]);
+-		}));
++		}).concat(switchCards));
+ 	}
+ });
+--- a/modules/luci-base/root/usr/share/rpcd/ucode/luci
++++ b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+@@ -439,6 +439,12 @@
+ 						if ((m = match(line, /link: ([0-9]+)/)) != null && !port.speed)
+ 							port.speed = +m[1];
+ 
++						if ((m = match(line, /^\s*ifInOctets\s*:\s*([0-9]+)\s*$/)) != null)
++							port.rx_bytes = +m[1];
++
++						if ((m = match(line, /^\s*ifOutOctets\s*:\s*([0-9]+)\s*$/)) != null)
++							port.tx_bytes = +m[1];
++
+ 						if (match(line, /(link|status): ?up/))
+ 							port.link = true;
+ 
+--- a/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
++++ b/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
+@@ -9,7 +9,7 @@
+ 				"/www/luci-static/resources/view/status/include": [ "list" ]
+ 			},
+ 			"ubus": {
+-				"luci": [ "getVersion", "getUnixtime", "getOdhcp6cStats", "getBuiltinEthernetPorts" ],
++				"luci": [ "getVersion", "getUnixtime", "getOdhcp6cStats", "getBuiltinEthernetPorts", "getSwconfigPortState" ],
+ 				"file": [ "list", "read" ],
+ 				"system": [ "board", "info" ]
+ 			}
+@@ -52,7 +52,7 @@
+ 		"description": "Grant access to port status display",
+ 		"read": {
+ 			"ubus": {
+-				"luci": [ "getBuiltinEthernetPorts" ]
++				"luci": [ "getBuiltinEthernetPorts", "getSwconfigPortState" ]
+ 			}
+ 		}
+ 	},

@@ -47,6 +47,12 @@ while read -r feed _ revision url; do
         exit 1
     fi
 done < "$port/feeds.lock"
+
+# Extend the existing LuCI overview to include the external RTL837x ports.
+luci_patch="$port/luci-be72pro-port-status.patch"
+if ! git -C feeds/luci apply --reverse --check "$luci_patch" 2>/dev/null; then
+    git -C feeds/luci apply "$luci_patch"
+fi
 ./scripts/feeds update -i -a
 ./scripts/feeds install -a
 

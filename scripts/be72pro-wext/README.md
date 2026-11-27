@@ -27,3 +27,37 @@ bash scripts/be72pro-wext/build.sh
 - `legacy-root/`、`firmware-map.json` 和 `ruijie-legacy-mtwifi.*` 记录了最终镜像中使用的 DAT、加载参数、厂商射频固件和 netifd 适配。
 
 此前交付的升级包 SHA-256 为 `34f40ca0e63ca29401af8d9b1f3e4687230b1485d8be3840af3be5b00f730470`。重新构建会生成对应的 `SHA256SUMS`。
+
+## 端口 2 自动切换
+
+`be72pro-port2` 随 WEXT 固件编译，默认模式为 `disabled`。启用前从其他 LAN 口管理路由器。先在 LuCI「网络 → 交换机」把 `switch0` 的端口 2 单独放在 VLAN 3，端口 2 设为 untagged，CPU 端口 0 设为 tagged，并从其他 VLAN 移除端口 2。保留现有 VLAN 1 和 WAN 口 1。若已有接口占用 `eth2.3`（如 `sg350h`），先迁移其用途，再让服务接管。
+
+在 `/etc/config/network` 中添加以下逻辑接口。探测接口只在自动模式使用。
+
+```uci
+config interface 'port2_probe'
+	option device 'eth2.3'
+	option proto 'none'
+	option auto '0'
+
+config interface 'port2_wan'
+	option device 'eth2.3'
+	option proto 'dhcp'
+	option auto '0'
+	option metric '100'
+```
+
+将 `port2_wan` 加入现有的 `wan` 防火墙区域。保持探测接口独立，`eth2.3` 无需预先加入 `br-lan`。若上联需要 PPPoE，把 `port2_wan` 改为 `pppoe` 并填写拨号凭据。路由 metric 越低越优先，需要以原 WAN 的实际 metric 决定端口 2 的优先级。支持静态地址的固定 WAN 模式。
+
+在 `/etc/config/be72pro_port2` 中把 `mode` 设为 `auto`、`wan` 或 `lan`。自动模式优先用所配置的 WAN 协议做探测。DHCP 需要拿到租约，PPPoE 需要收到 PADO。加一条或多条 `list lan_mac '客户端的实际 MAC 地址'`，服务在未检测到 WAN 时只接受来自这些地址的入站帧作为 LAN 依据。识别不出来时保持隔离并重试。有 MAC 克隆或下游交换机的场景应使用固定角色。
+
+应用网络配置后运行：
+
+```sh
+/etc/init.d/be72pro-port2 enable
+/etc/init.d/be72pro-port2 restart
+logread -e be72pro-port2
+cat /var/run/be72pro-port2.state
+```
+
+状态为 `isolated`、`wan` 或 `lan`。修改 VLAN、LAN 桥或端口 2 的接口配置前先停止该服务，应用配置后再启动。拔线后服务撤销已有角色，再连接时重新识别。
