@@ -14,7 +14,7 @@
  	expect: { result: [] }
  });
  
-@@ -371,6 +378,30 @@
+@@ -371,6 +378,29 @@
  	return E([], res);
  }
  
@@ -23,12 +23,8 @@
 +	const link = state?.link;
 +	const speed = link ? formatSpeed(true, state.speed, state.duplex ? 'full' : 'half') :
 +		state ? _('no link') : _('Unavailable');
-+	const stats = [];
-+
-+	if (state?.tx_bytes != null)
-+		stats.push(E('span', { title: _('Transmitted bytes') }, '\u25b2\u202f%1024.1mB'.format(state.tx_bytes)));
-+	if (state?.rx_bytes != null)
-+		stats.push(E('span', { title: _('Received bytes') }, '\u25bc\u202f%1024.1mB'.format(state.rx_bytes)));
++	const tx = state?.tx_bytes == null ? '—' : '%1024.1mB'.format(state.tx_bytes);
++	const rx = state?.rx_bytes == null ? '—' : '%1024.1mB'.format(state.rx_bytes);
 +
 +	return E('div', { 'class': 'ifacebox', 'style': 'margin:.25em;width:100px' }, [
 +		E('div', { 'class': 'ifacebox-head', 'style': 'font-weight:bold' }, label),
@@ -37,15 +33,18 @@
 +			E('br'),
 +			speed
 +		]),
-+		E('div', { 'class': 'ifacebox-body', 'style': 'font-size:80%' },
-+			stats.length ? stats.map(item => E('div', item)) : '—')
++		E('div', { 'class': 'ifacebox-body' }, [
++			E('div', { 'class': 'cbi-tooltip-container', 'style': 'text-align:left;font-size:80%' }, [
++				'\u25b2\u202f' + tx, E('br'), '\u25bc\u202f' + rx
++			])
++		])
 +	]);
 +}
 +
  return baseclass.extend({
  	title: _('Port status'),
  
-@@ -412,24 +443,30 @@
+@@ -412,24 +442,30 @@
  				});
  			});
  
@@ -81,7 +80,7 @@
  		      pseMap = data[5] || {};
  		let known_ports = [];
  
-@@ -460,6 +497,18 @@
+@@ -460,6 +496,18 @@
  						});
  				}
  			}
@@ -100,7 +99,7 @@
  		}
  
  		known_ports.sort(function(a, b) {
-@@ -517,6 +566,6 @@
+@@ -517,6 +565,6 @@
  					E('div', { 'class': 'cbi-tooltip-container', 'style': 'text-align:left;font-size:80%' }, statsContent)
  				])
  			]);
