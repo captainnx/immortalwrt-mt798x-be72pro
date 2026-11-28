@@ -20,6 +20,14 @@ bash scripts/be72pro-wext/build.sh
 
 最终升级包位于 `bin/targets/mediatek/filogic/be72pro-wext/`。该目录中的 `*-wext-wifi-on-sysupgrade.bin` 使用旧版锐捷驱动和 PCI 模式，WARP/WED 关闭。
 
+## GitHub Actions 在线编译
+
+在 GitHub 仓库打开 Actions，选择 **Build BE72PRO firmware**，点击 **Run workflow**。手动运行会编译 `be72pro-25.12-wifi7` 分支，使用 ARM64 GitHub 托管 runner 和原有 WEXT 编译脚本。
+
+编译成功后，在该次运行的 **Artifacts** 下载 `BE72PRO-WEXT-<运行编号>-<尝试次数>`。压缩包里有 `*-sysupgrade.bin` 和 `SHA256SUMS`，保留 14 天。编译失败时也可以在该次运行下载编译日志。
+
+GitHub 需要在默认分支 `25.12` 中有同一路径的工作流文件，才能显示手动运行入口。推送 `be72pro-25.12-wifi7` 分支上的工作流文件改动也会触发一次编译。
+
 ## 主要改动
 
 - `target/linux/mediatek/` 下包含 WEXT 配置、SPI NAND 的 WP/HOLD 复用、Wi-Fi 复位极性和 ramoops 设备树修改。
