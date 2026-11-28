@@ -1,0 +1,99 @@
+#!/bin/sh
+
+. /lib/functions.sh
+
+[ "$(cat /tmp/sysinfo/board_name)" = 'ruijie,rg-be72-pro-mod' ] || exit 0
+explicit=0
+[ "${1:-}" != '--enable' ] || explicit=1
+[ "$explicit" = 1 ] || [ "$(uci -q get be72pro_port2.main.mode)" = auto ] || exit 0
+
+skip() {
+	logger -t be72pro-port2 -- "$*"
+	exit "$explicit"
+}
+
+inspect_vlan() {
+	local dev vid ports
+	config_get dev "$1" device
+	[ "$dev" = switch0 ] || return 0
+	config_get vid "$1" vid
+	[ -n "$vid" ] || config_get vid "$1" vlan
+	config_get ports "$1" ports
+
+	case "$vid" in
+		2)
+			[ -z "$lan_vlan" ] || skip 'multiple VLAN 2 sections'
+			lan_vlan=$1
+			lan_ports=$ports
+			;;
+		3) skip 'VLAN 3 is already configured' ;;
+		*)
+			case " $ports " in
+				*' 2 '*|*' 2t '*|*' 2u '*) skip 'port 2 is in another VLAN' ;;
+			esac
+			;;
+	esac
+}
+
+find_wan_zone() {
+	local name
+	config_get name "$1" name
+	[ "$name" = wan ] || return 0
+	[ -z "$wan_zone" ] || skip 'multiple wan firewall zones'
+	wan_zone=$1
+}
+
+[ -z "$(uci changes network)$(uci changes firewall)$(uci changes be72pro_port2)" ] ||
+	skip 'save or revert pending network and firewall changes first'
+[ "$(uci -q get network.wan.device)" = eth2.1 ] || skip 'unexpected WAN port mapping'
+for section in port2_probe port2_wan port2_vlan; do
+	uci -q get "network.$section" >/dev/null && skip "network.$section already exists"
+done
+uci -q show network | grep -q 'eth2\.3' && skip 'eth2.3 is already configured'
+
+lan_vlan=
+lan_ports=
+config_load network
+config_foreach inspect_vlan switch_vlan
+[ -n "$lan_vlan" ] || skip 'could not find switch0 VLAN 2'
+[ "$(printf '%s\n' $lan_ports | LC_ALL=C sort | tr '\n' ' ')" = '0t 2 3 4 ' ] ||
+	skip 'VLAN 2 does not have the default BE72PRO layout'
+
+wan_zone=
+config_load firewall
+config_foreach find_wan_zone zone
+[ -n "$wan_zone" ] || skip 'wan firewall zone is missing'
+
+if ! uci -q batch <<-UCI
+	set network.$lan_vlan.ports='3 4 0t'
+	set network.port2_vlan='switch_vlan'
+	set network.port2_vlan.device='switch0'
+	set network.port2_vlan.vlan='3'
+	set network.port2_vlan.ports='2 0t'
+
+	set network.port2_probe='interface'
+	set network.port2_probe.device='eth2.3'
+	set network.port2_probe.proto='none'
+	set network.port2_probe.auto='0'
+
+	set network.port2_wan='interface'
+	set network.port2_wan.device='eth2.3'
+	set network.port2_wan.proto='dhcp'
+	set network.port2_wan.auto='0'
+	set network.port2_wan.metric='100'
+	set network.port2_wan.peerdns='0'
+
+	add_list firewall.$wan_zone.network='port2_wan'
+	set be72pro_port2.main.mode='auto'
+	set be72pro_port2.main.trust_dhcp_leases='1'
+UCI
+then
+	uci revert network
+	uci revert firewall
+	uci revert be72pro_port2
+	exit 1
+fi
+
+uci commit network &&
+uci commit firewall &&
+uci commit be72pro_port2

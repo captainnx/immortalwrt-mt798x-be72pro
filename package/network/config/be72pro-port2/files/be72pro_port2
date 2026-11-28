@@ -1,4 +1,5 @@
 config port2 'main'
-	option mode 'disabled'
+	option mode 'auto'
+	option trust_dhcp_leases '1'
 	# List the MAC addresses of clients allowed to trigger the LAN role in auto mode.
 	# list lan_mac '02:00:00:00:00:01'

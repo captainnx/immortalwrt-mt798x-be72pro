@@ -151,11 +151,27 @@ probe_wan() {
 	esac >/dev/null 2>&1
 }
 
+probe_lan() (
+	if [ "$trust_dhcp_leases" = 1 ] && [ -r "$lease_file" ]; then
+		now=$(date +%s)
+		for mac in $(awk -v now="$now" '
+			($1 == 0 || $1 > now) && $2 ~ /^[0-9a-fA-F:]+$/ && length($2) == 17 {
+				if (!seen[$2]++) print $2
+				if (++count >= 128) exit
+			}
+		' "$lease_file"); do
+			lan_filter="${lan_filter:+$lan_filter or }ether src $mac"
+		done
+	fi
+
+	[ -n "$lan_filter" ] || exit 1
+	timeout -k 1 5 tcpdump -n -p -Q in -i "$device" -c 1 "$lan_filter" >/dev/null 2>&1
+)
+
 detect_role() {
 	if probe_wan; then
 		target=wan
-	elif [ -n "$lan_filter" ] &&
-		timeout -k 1 5 tcpdump -n -p -Q in -i "$device" -c 1 "$lan_filter" 			>/dev/null 2>&1; then
+	elif probe_lan; then
 		target=lan
 	else
 		target=isolated
@@ -165,6 +181,9 @@ detect_role() {
 [ "$(cat /tmp/sysinfo/board_name)" = 'ruijie,rg-be72-pro-mod' ] || exit 0
 config_load be72pro_port2
 config_get mode main mode disabled
+config_get_bool trust_dhcp_leases main trust_dhcp_leases 0
+lease_file=$(uci -q get dhcp.@dnsmasq[0].leasefile)
+lease_file=${lease_file:-/tmp/dhcp.leases}
 case "$mode" in
 	disabled) exit 0 ;;
 	auto|wan|lan) ;;

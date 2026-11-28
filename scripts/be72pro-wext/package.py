@@ -172,6 +172,8 @@ def prepare_root(wifi_on, revision, stock, overlay):
     allowed_init_links = {'S97be72pro-port2', 'K11be72pro-port2'}
     assert {path.name for path in (root / 'etc/rc.d').glob('*be72pro*')} <= allowed_init_links
     assert 'kmod-sched-bpf' in installed
+    assert 'ip-full' in installed and 'ip-tiny' not in installed, (
+        'The BE72PRO image must contain ip-full without ip-tiny')
     for name in ('act_bpf', 'cls_bpf'):
         assert (root / f'lib/modules/{KERNEL}/{name}.ko').is_file()
     assert (root / 'etc/rc.d/S50uhttpd').is_symlink()
