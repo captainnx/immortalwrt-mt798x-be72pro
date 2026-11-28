@@ -1,0 +1,74 @@
+name: Build BE72PRO firmware
+run-name: BE72PRO WEXT firmware (${{ github.run_number }})
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - be72pro-25.12-wifi7
+    paths:
+      - .github/workflows/build-be72pro.yml
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+
+    steps:
+      - name: Check out BE72PRO firmware source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The workflow also runs from the repository's default branch.
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'be72pro-25.12-wifi7' || github.sha }}
+          persist-credentials: false
+
+      - name: Make room for the OpenWrt build
+        run: |
+          sudo rm -rf /opt/hostedtoolcache /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          docker image prune --all --force
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Compile and package the firmware
+        shell: bash
+        run: |
+          docker run --rm --platform linux/arm64 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+            --workdir /workspace \
+            --env DEBIAN_FRONTEND=noninteractive \
+            ubuntu:22.04 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential binutils bison ca-certificates curl file flex gawk gettext git \
+                gperf libelf-dev libncurses-dev libssl-dev patch perl pkg-config \
+                python3 python3-dev python3-distutils python3-setuptools quilt rsync \
+                squashfs-tools swig unzip uuid-dev wget xxd xz-utils zlib1g-dev zstd
+              apt-get clean
+              git config --global --add safe.directory /workspace
+              JOBS="$(nproc)" bash scripts/be72pro-wext/build.sh
+            ' 2>&1 | tee "$RUNNER_TEMP/be72pro-build.log"
+
+      - name: Verify the firmware checksum
+        working-directory: bin/targets/mediatek/filogic/be72pro-wext
+        run: sha256sum --check SHA256SUMS
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: BE72PRO-WEXT-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            bin/targets/mediatek/filogic/be72pro-wext/*-wext-wifi-on-sysupgrade.bin
+            bin/targets/mediatek/filogic/be72pro-wext/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: BE72PRO-build-log-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/be72pro-build.log
+          if-no-files-found: ignore
+          retention-days: 7
