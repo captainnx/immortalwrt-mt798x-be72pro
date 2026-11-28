@@ -169,16 +169,17 @@ def prepare_root(wifi_on, revision, stock, overlay):
     for name in ('mtk_warp', 'mtk_wed', 'mt_wifi_osal'):
         assert not (root / f'lib/modules/{KERNEL}/{name}.ko').exists()
     assert not (root / 'usr/share/be72pro-ram-probe').exists()
-    assert not list((root / 'etc/rc.d').glob('*be72pro*'))
+    allowed_init_links = {'S97be72pro-port2', 'K11be72pro-port2'}
+    assert {path.name for path in (root / 'etc/rc.d').glob('*be72pro*')} <= allowed_init_links
     assert 'kmod-sched-bpf' in installed
     for name in ('act_bpf', 'cls_bpf'):
         assert (root / f'lib/modules/{KERNEL}/{name}.ko').is_file()
     assert (root / 'etc/rc.d/S50uhttpd').is_symlink()
     assert (root / 'www/cgi-bin/luci').is_file()
-    assert '192.168.1.1' in (root / 'bin/config_generate').read_text()
     assert not (root / 'etc/config/network').exists()
-    assert 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4 eth2.2 eth1" eth2.1' in (
-        root / 'etc/board.d/02_network').read_text()
+    board_network = (root / 'etc/board.d/02_network').read_text()
+    assert 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4 eth2.2 eth1" eth2.1' in board_network
+    assert 'ucidef_set_interface lan ipaddr "192.168.110.1"' in board_network
     assert 'ruijie,rg-be72-pro-mod)\n\t\tCI_UBIPART="ubi"\n\t\tnand_do_upgrade "$1"' in (
         root / 'lib/upgrade/platform.sh').read_text()
     release = root / 'etc/openwrt_release'
