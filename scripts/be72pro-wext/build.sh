@@ -66,6 +66,10 @@ cp "$profile" .config
 make defconfig
 grep -qx 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_ruijie_rg-be72-pro-mod=y' .config
 grep -qx 'CONFIG_PACKAGE_luci-app-mtwifi-cfg=y' .config
+grep -qx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config || {
+    printf 'BE72PRO requires in-kernel BTF in the resolved build configuration\n' >&2
+    exit 1
+}
 make -j"${JOBS:-2}" REVISION=r0-5dae849eea
 
 shopt -s nullglob

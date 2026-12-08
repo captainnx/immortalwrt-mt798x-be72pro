@@ -5,6 +5,7 @@ import copy
 import hashlib
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import re
@@ -251,6 +252,21 @@ def verify_partitions(board):
 
 
 
+def verify_kernel_btf(vmlinux, kernel):
+    sections = run('readelf', '-SW', vmlinux, capture_output=True, text=True).stdout
+    section = re.search(
+        r'^\s*\[\s*\d+\]\s+\.BTF\s+PROGBITS\s+[0-9a-f]+\s+([0-9a-f]+)\s+([0-9a-f]+)',
+        sections, re.MULTILINE)
+    assert section, 'The kernel vmlinux is missing its .BTF section'
+    offset, size = (int(value, 16) for value in section.groups())
+    with vmlinux.open('rb') as elf:
+        elf.seek(offset)
+        btf = elf.read(size)
+    assert len(btf) >= 24 and len(btf) == size and btf[:3] == b'\x9f\xeb\x01', 'Invalid kernel BTF'
+    assert kernel['compression'] == b'lzma\0'
+    assert btf in lzma.decompress(kernel['data']), 'BTF is missing from the sysupgrade kernel'
+
+
 def prepare_wext_base(build):
     source = SOURCE
     original, = (source / 'bin/targets/mediatek/filogic').glob(
@@ -258,7 +274,7 @@ def prepare_wext_base(build):
     tree_path, = (source / 'build_dir').glob(
         f'target-*/linux-mediatek_filogic/linux-{KERNEL}')
     enabled = set((tree_path / '.config').read_text().splitlines())
-    for symbol in ('MTK_LEGACY_WEXT', 'WIRELESS_EXT', 'WEXT_CORE', 'WEXT_PRIV'):
+    for symbol in ('MTK_LEGACY_WEXT', 'WIRELESS_EXT', 'WEXT_CORE', 'WEXT_PRIV', 'DEBUG_INFO_BTF'):
         assert f'CONFIG_{symbol}=y' in enabled, symbol
     fit = WORK / 'kernel'
     squashfs = WORK / 'stock-root.squashfs'
@@ -269,6 +285,7 @@ def prepare_wext_base(build):
                 shutil.copyfileobj(archive.extractfile(f'{directory}/{member}'), dest)
     nodes = tree(fit.read_bytes())
     verify_hashes(nodes, '/images/kernel-1')
+    verify_kernel_btf(tree_path / 'vmlinux', nodes['/images/kernel-1'])
     verify_hashes(nodes, '/images/fdt-1')
     assert 'ramdisk' not in nodes['/configurations/config-1']
     board = tree(nodes['/images/fdt-1']['data'])
