@@ -70,7 +70,7 @@ grep -qx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config || {
     printf 'BE72PRO requires in-kernel BTF in the resolved build configuration\n' >&2
     exit 1
 }
-make -j"${JOBS:-2}" REVISION=r0-5dae849eea
+make -j"${JOBS:-2}" V="${V:-s}" REVISION=r0-5dae849eea
 
 shopt -s nullglob
 kernels=(build_dir/target-*/linux-mediatek_filogic/linux-6.12.116)
