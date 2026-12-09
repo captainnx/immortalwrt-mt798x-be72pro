@@ -285,7 +285,8 @@ def prepare_wext_base(build):
                 shutil.copyfileobj(archive.extractfile(f'{directory}/{member}'), dest)
     nodes = tree(fit.read_bytes())
     verify_hashes(nodes, '/images/kernel-1')
-    verify_kernel_btf(tree_path / 'vmlinux', nodes['/images/kernel-1'])
+    # OpenWrt saves the sysupgrade ELF before relinking vmlinux for initramfs.
+    verify_kernel_btf(tree_path.parent / 'vmlinux.debug', nodes['/images/kernel-1'])
     verify_hashes(nodes, '/images/fdt-1')
     assert 'ramdisk' not in nodes['/configurations/config-1']
     board = tree(nodes['/images/fdt-1']['data'])
