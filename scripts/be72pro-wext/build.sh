@@ -80,5 +80,8 @@ export BE72PRO_KERNEL_TREE="$PWD/${kernels[0]}"
 export CROSS_COMPILE="$PWD/${compilers[0]%gcc}"
 grep -qx 'CONFIG_WEXT_CORE=y' "$BE72PRO_KERNEL_TREE/.config"
 grep -q $'\twireless_send_event\t' "$BE72PRO_KERNEL_TREE/Module.symvers"
-bash "$port/build-driver.sh" --pci-only
+# External modules do not inherit OpenWrt's build environment.
+STAGING_DIR="$PWD/staging_dir/target-aarch64_cortex-a53_musl" \
+PATH="$PWD/staging_dir/host/bin:$PATH" \
+    bash "$port/build-driver.sh" --pci-only
 python3 "$port/package.py"
